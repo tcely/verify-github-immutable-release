@@ -1,0 +1,67 @@
+name: verify-github-immutable-release
+description: Verifies that a GitHub release is marked as immutable and validates its Sigstore attestations.
+inputs:
+  owner:
+    description: 'The owner of the repository'
+    required: true
+    default: ${{ github.repository_owner }}
+  repo:
+    description: 'The repository name'
+    required: true
+    default: ${{ github.event.repository.name }}
+  tag:
+    description: 'The tag to verify'
+    required: true
+  token:
+    description: 'GitHub token with read access'
+    required: true
+    default: ${{ github.token }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Cache Compiled Binary
+      id: cache-binary
+      # actions/cache@v5.0.0
+      uses: actions/cache@01625902095f57321a81bc2603847847ae919e91
+      with:
+        path: ${{ github.action_path }}/bin/verify-release-bin
+        key: verify-release-bin-${{ runner.os }}-${{ hashFiles('src/**/*.ts', 'bun.lock', 'package.json') }}
+
+    - name: Checkout
+      if: steps.cache-binary.outputs.cache-hit != 'true'
+      # actions/checkout@v6.0.0
+      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+    - name: Setup Bun
+      if: steps.cache-binary.outputs.cache-hit != 'true'
+      # tcely/setup-bun (Pinned to your fork's specific hash)
+      uses: tcely/setup-bun@bdae7abe4527ccf2e58a7525f80bb4b984fd6419e91
+
+    - name: Build Binary
+      if: steps.cache-binary.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: |
+        bun install --production --frozen-lockfile
+        mkdir -p bin
+        bun build --compile --outfile bin/verify-release-bin ./src/main.ts
+        chmod a+rx bin/verify-release-bin
+
+    - name: Run Verification
+      id: run-verify
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      env:
+        INPUT_OWNER: ${{ inputs.owner }}
+        INPUT_REPO: ${{ inputs.repo }}
+        INPUT_TAG: ${{ inputs.tag }}
+        INPUT_TOKEN: ${{ inputs.token }}
+      run: ./bin/verify-release-bin
+
+    - name: Handle Failure
+      if: failure() && steps.run-verify.outcome == 'failure'
+      shell: bash
+      run: |
+        echo "::error::Release verification failed. Tag is not immutable or attestations are invalid."
+        
